@@ -55,6 +55,25 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(session.get.call_count, 4)
         self.assertEqual(sleep.call_count, 3)
 
+    def test_bad_request_diagnostic(self):
+        session = Mock()
+        session.get.return_value = response(400, data={
+            'errors': [{'type': 'bad_argument', 'value': 'area'}],
+            'request_id': 'test-id', 'captcha_url': 'not-for-logs'})
+        with self.assertRaisesRegex(RuntimeError, 'HTTP 400.*bad_argument: area.*request_id=test-id') as ctx:
+            hh.fetch(session, 'DevOps', 0)
+        self.assertNotIn('not-for-logs', str(ctx.exception))
+        self.assertEqual(session.get.call_count, 1)
+
+    def test_non_json_error(self):
+        session = Mock()
+        r = response(400)
+        r.json.side_effect = ValueError('not JSON')
+        session.get.return_value = r
+        with self.assertRaisesRegex(RuntimeError, 'HTTP 400.*не в формате JSON'):
+            hh.fetch(session, 'DevOps', 0)
+        self.assertEqual(session.get.call_count, 1)
+
     def test_auth_failure_stops(self):
         for status in (401, 403):
             with self.subTest(status=status):

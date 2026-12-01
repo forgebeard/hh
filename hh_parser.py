@@ -29,6 +29,31 @@ def safe(value):
     return "'" + value if isinstance(value, str) and value.startswith(('=', '+', '-', '@')) else value
 
 
+def api_error(response):
+    message = f'HH отклонил запрос (HTTP {response.status_code})'
+    try:
+        data = response.json()
+    except ValueError:
+        return message + ': ответ не в формате JSON.'
+    if not isinstance(data, dict):
+        return message
+    details = []
+    errors = data.get('errors')
+    if isinstance(errors, list):
+        for error in errors:
+            if isinstance(error, dict):
+                parts = [str(error[key])[:200] for key in ('type', 'value')
+                         if isinstance(error.get(key), (str, int))]
+                if parts:
+                    details.append(': '.join(parts))
+    if details:
+        message += '; ' + '; '.join(details)
+    request_id = data.get('request_id')
+    if isinstance(request_id, str):
+        message += '; request_id=' + request_id[:200]
+    return message
+
+
 def fetch(session, query, page, per_page=100):
     params = {'text': query, 'search_field': 'name', 'area': 113,
               'per_page': per_page, 'page': page, 'order_by': 'publication_time',
@@ -42,13 +67,15 @@ def fetch(session, query, page, per_page=100):
             time.sleep(2 ** attempt)
             continue
         if response.status_code in (401, 403):
-            raise RuntimeError(f'HH отклонил запрос ({response.status_code}). Проверьте токен и доступ к API. Запросы остановлены.')
+            raise RuntimeError(api_error(response) + '. Проверьте токен и доступ к API. Запросы остановлены.')
         if response.status_code == 429 or response.status_code >= 500:
             if attempt == 3:
-                response.raise_for_status()
+                raise RuntimeError(api_error(response))
             delay = response.headers.get('Retry-After', '')
             time.sleep(max(2 ** attempt, int(delay) if delay.isdigit() else 0))
             continue
+        if response.status_code >= 400:
+            raise RuntimeError(api_error(response))
         response.raise_for_status()
         return response.json()
 
