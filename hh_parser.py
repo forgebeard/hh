@@ -1,3 +1,4 @@
+import argparse
 import os
 import re
 import html
@@ -28,12 +29,18 @@ def safe(value):
     return "'" + value if isinstance(value, str) and value.startswith(('=', '+', '-', '@')) else value
 
 
-def fetch(session, query, page):
+def fetch(session, query, page, per_page=100):
     params = {'text': query, 'search_field': 'name', 'area': 113,
-              'per_page': 100, 'page': page, 'order_by': 'publication_time',
+              'per_page': per_page, 'page': page, 'order_by': 'publication_time',
               'host': 'hh.ru'}
     for attempt in range(4):
-        response = session.get(URL, params=params, timeout=30)
+        try:
+            response = session.get(URL, params=params, timeout=30)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
+            continue
         if response.status_code in (401, 403):
             raise RuntimeError(f'HH отклонил запрос ({response.status_code}). Проверьте токен и доступ к API. Запросы остановлены.')
         if response.status_code == 429 or response.status_code >= 500:
@@ -130,11 +137,25 @@ def save(found):
     print(f'Получено уникальных: {len(found)}. Всего в таблице: {len(merged)}. Файл: {OUTPUT}')
 
 
+def check_api(session):
+    data = fetch(session, 'DevOps', 0, per_page=5)
+    print(f'API ответил успешно. Найдено: {data["found"]}. Получено: {len(data["items"])}')
+    for item in data['items']:
+        print(f'  {item["id"]}: {item["name"]}')
+
+
 def main():
+    parser = argparse.ArgumentParser(description='Сбор вакансий HH.ru')
+    parser.add_argument('--check', action='store_true', help='Проверить API без записи Excel')
+    args = parser.parse_args()
     contact = os.getenv('HH_CONTACT')
     if not contact:
         raise SystemExit('Укажите контактную почту в переменной HH_CONTACT.')
     token = os.getenv('HH_TOKEN')
+    if not token and not args.check:
+        raise SystemExit('Для массового сбора укажите HH_TOKEN. Для пробного запроса используйте --check.')
+    if not token:
+        print('Тест без токена: успешный запрос не подтверждает доступ к массовому сбору.')
     found = {}
     error = None
     with requests.Session() as session:
@@ -142,6 +163,9 @@ def main():
         if token:
             session.headers['Authorization'] = f'Bearer {token}'
         try:
+            if args.check:
+                check_api(session)
+                return
             collect(session, found)
         except (requests.RequestException, RuntimeError) as exc:
             error = str(exc)
